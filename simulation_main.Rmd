@@ -1,0 +1,572 @@
+---
+title: "Simulation Experiments"
+output: html_notebook
+---
+
+```{r}
+library(psych)
+library(irr)
+library(dplyr)
+source("common.R")
+```
+
+# Simulation experiments 1 (MAIN)
+```{r}
+run_simulation_main <- function(n_sample, range_vals, sd_r){
+  set.seed(10)
+  n_iter <- 100
+  all_simulation_results <- list()
+  for(i in 1:n_iter){
+    if(i %% 10 == 0) print(paste("Iteration:", i))
+    # True score 
+    raw_T <- rnorm(n_sample, mean(range_vals), sd(range_vals))
+    Sc_T  <- pmin(pmax(raw_T, min(range_vals)), max(range_vals))
+
+    # rater score
+    Sc1 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    Sc2 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    
+    # round and clip
+    df <- data.frame(
+      score1 = round(pmin(pmax(Sc1, min(range_vals)), max(range_vals))),
+      score2 = round(pmin(pmax(Sc2, min(range_vals)), max(range_vals)))
+    )
+    
+    # metrics
+    QWK_org <- qwk_quadratic_fixed(df$score1, df$score2, range_vals)
+    icc_val <- irr::icc(df, model = "oneway", type = "agreement", unit = "average")$value
+    rho_1 <- clip01(irr::icc(df, model = "oneway", type = "agreement", unit = "single")$value)
+    icc_val_humanceil <-  (2 * rho_1 * icc_val)/(rho_1 + icc_val)
+    r_max <- sqrt(clip01(icc_val))
+    r_max_human <- icc_val_humanceil
+    
+    True_Average <- round(Sc_T)
+    Rater_Average <- round((df$score1 + df$score2) / 2)
+    true_qwk <- qwk_quadratic_fixed(True_Average, Rater_Average, range_vals)
+    true_cor <- cor(True_Average, Rater_Average)
+    
+    row_df <- data.frame(
+      iter = i,
+      sigma = sd_r,
+      QWK_org = QWK_org,
+      true_qwk = true_qwk,
+      r_max = r_max,
+      true_cor = true_cor,
+      rho = icc_val,
+      qwk_max_human = r_max_human,
+      kappa_reg = 2*r_max^2/(1+r_max^2)
+    )
+    all_simulation_results[[i]] <- row_df
+  }
+  final_df <- do.call(rbind, all_simulation_results)
+  
+  summary_table <- final_df %>%
+    group_by(sigma) %>%
+    summarise(
+      across(
+        .cols = c(true_cor, true_qwk, r_max, kappa_reg, qwk_max_human, QWK_org),
+        .fns = list(
+          mean = ~mean(., na.rm = TRUE),
+          sd  = ~sd(., na.rm = TRUE)
+        ),
+        .names = "{.col}_{.fn}"
+      )
+    )
+  
+  summary_table_rounded <- summary_table %>%
+    mutate(across(where(is.numeric), ~round(., 3)))
+  return(as.data.frame(summary_table_rounded))  
+}
+
+summary_table_rounded <- cbind(n=1000, range=10, run_simulation_main(n_sample=1000, range_vals=0:9, sd_r=2))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=500, range=10, run_simulation_main(n_sample=500, range_vals=0:9, sd_r=2)))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=100, range=10, run_simulation_main(n_sample=100, range_vals=0:9, sd_r=2)))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=1000, range=5, run_simulation_main(n_sample=1000, range_vals=0:4, sd_r=2)))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=1000, range=20, run_simulation_main(n_sample=1000, range_vals=0:19, sd_r=2)))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=1000, range=10, run_simulation_main(n_sample=1000, range_vals=0:9, sd_r=1)))
+summary_table_rounded <- rbind(summary_table_rounded, 
+                               cbind(n=1000, range=10, run_simulation_main(n_sample=1000, range_vals=0:9, sd_r=3)))
+
+write.csv(summary_table_rounded, "results/main_simulation.csv")
+summary_table_rounded
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+
+metrics <- c("true_qwk_mean","r_max_mean","kappa_reg_mean","qwk_max_human_mean","QWK_org_mean")
+
+metric_labels <- c(expression(kappa[true]),expression(kappa[max]),
+                   expression(kappa[reg]),expression(kappa[HL]),expression(kappa[H]))
+
+plot_df <- summary_table_rounded %>%
+  mutate(
+    n = as.numeric(n),
+    K = as.numeric(.data[["range"]]),
+    sigma_noise = as.numeric(sigma)
+  ) %>%
+  pivot_longer(
+    cols = all_of(metrics),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  mutate(
+    metric = factor(metric, levels = metrics)
+  )
+
+shape_vals <- c(16, 17, 15, 18, 8)
+
+base_theme <- theme_bw(base_size = 10) +
+  theme(
+    legend.position = c(0.97, 0.03),
+    legend.justification = c(1, 0),
+    legend.title = element_blank(),
+    legend.text = element_text(size = 10),
+    legend.key.width = grid::unit(1.2, "lines"),
+    legend.key.height = grid::unit(0.9, "lines"),
+    legend.background = element_rect(
+      fill = scales::alpha("white", 0.8),
+      color = "gray70",
+      linewidth = 0.3
+    ),
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(hjust = 0.5, size = 10)
+  )
+
+p_n <- plot_df %>%
+  filter(K == 10, sigma_noise == 2) %>%
+  ggplot(aes(
+    x = n, y = value,
+    color = metric, linetype = metric, shape = metric,
+    group = metric
+  )) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = c(100, 500, 1000)) +
+  scale_y_continuous(limits = c(0.25, 1)) +
+  scale_color_discrete(labels = metric_labels) +
+  scale_linetype_discrete(labels = metric_labels) +
+  scale_shape_manual(values = shape_vals, labels = metric_labels) +
+  guides(
+    color = guide_legend(nrow = 3, byrow = TRUE),
+    linetype = guide_legend(nrow = 3, byrow = TRUE),
+    shape = guide_legend(nrow = 3, byrow = TRUE)
+  ) +
+  labs(
+    x = "N",
+    y = "Value",
+    title = expression(paste("K = 10, ", sigma[noise], " = 2"))
+  ) +
+  base_theme
+
+p_K <- plot_df %>%
+  filter(n == 1000, sigma_noise == 2) %>%
+  ggplot(aes(
+    x = K, y = value,
+    color = metric, linetype = metric, shape = metric,
+    group = metric
+  )) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = c(5, 10, 20)) +
+  scale_y_continuous(limits = c(0.25, 1)) +
+  scale_color_discrete(labels = metric_labels) +
+  scale_linetype_discrete(labels = metric_labels) +
+  scale_shape_manual(values = shape_vals, labels = metric_labels) +
+  guides(
+    color = guide_legend(nrow = 3, byrow = TRUE),
+    linetype = guide_legend(nrow = 3, byrow = TRUE),
+    shape = guide_legend(nrow = 3, byrow = TRUE)
+  ) +
+  labs(
+    x = "K",
+    y = "Value",
+    title = expression(paste("N = 1000, ", sigma[noise], " = 2"))
+  ) +
+  base_theme
+
+p_sigma <- plot_df %>%
+  filter(n == 1000, K == 10) %>%
+  ggplot(aes(
+    x = sigma_noise, y = value,
+    color = metric, linetype = metric, shape = metric,
+    group = metric
+  )) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = c(1, 2, 3)) +
+  scale_y_continuous(limits = c(0.25, 1)) +
+  scale_color_discrete(labels = metric_labels) +
+  scale_linetype_discrete(labels = metric_labels) +
+  scale_shape_manual(values = shape_vals, labels = metric_labels) +
+  guides(
+    color = guide_legend(nrow = 3, byrow = TRUE),
+    linetype = guide_legend(nrow = 3, byrow = TRUE),
+    shape = guide_legend(nrow = 3, byrow = TRUE)
+  ) +
+  labs(
+    x = expression(sigma[noise]),
+    y = "Value",
+    title = "N = 1000, K = 10"
+  ) +
+  base_theme +
+  theme(
+    legend.position = c(0.03, 0.03),
+    legend.justification = c(0, 0)
+  )
+
+fig <- (p_n | p_K | p_sigma) +
+  plot_layout(guides = "keep")
+
+fig
+
+ggsave(
+  filename = "results/main_simulation_figure.pdf",
+  plot = fig,
+  width = 7.8,
+  height = 3
+)
+
+```
+
+
+# Simulation experiment 2: CCC-approximation accuracy
+```{r}
+run_ccc_simulatin <- function(n_sample, range_vals){
+  n_iter <- 100
+  res_iter <- c()
+  for(i in 1:n_iter){
+    if(i %% 10 == 0) print(paste("Iteration:", i))
+    
+    sd_r <- runif(1, 0.1, 3)
+  
+    # true scores
+    raw_T <- rnorm(n_sample, mean(range_vals), sd(range_vals))
+    Sc_T  <- pmin(pmax(raw_T, min(range_vals)), max(range_vals))
+    
+    # rater scores
+    Sc1 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    Sc2 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    
+    # round and clip
+    df <- data.frame(
+      score1 = round(pmin(pmax(Sc1, min(range_vals)), max(range_vals))),
+      score2 = round(pmin(pmax(Sc2, min(range_vals)), max(range_vals)))
+    )
+    
+    True_Average <- round(Sc_T)
+    Rater_Average <- round((df$score1 + df$score2) / 2)
+    true_qwk <- qwk_quadratic_fixed(True_Average, Rater_Average, range_vals)
+    true_cor <- cor(True_Average, Rater_Average)
+    
+    aes_mu <- mean(True_Average)
+    aes_sd <- sd(True_Average)
+    obj_mu <- mean(Rater_Average)
+    obj_sd <- sd(Rater_Average)
+    ccc_qwk <- true_cor*((2*aes_sd*obj_sd)/(aes_sd^2+obj_sd^2+(aes_mu-obj_mu)^2))
+    
+    row_df <- data.frame(
+      iter = i,
+      sigma = sd_r,
+      true_qwk = true_qwk,
+      ccc_qwk = ccc_qwk,
+      e = abs(ccc_qwk-true_qwk)
+    )
+    
+    if(is.null(res_iter)){ 
+      res_iter <- row_df
+    } else { 
+      res_iter <- rbind(res_iter, row_df)
+    }
+  }
+  return(res_iter)
+}
+
+res_iter <- run_ccc_simulatin(n_sample=1000, range_vals=0:9)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+plot_df <- res_iter %>%
+  transmute(
+    qwk   = true_qwk,
+    ccc_qwk = ccc_qwk,
+    sd_r  = sigma,
+    error = e
+  )
+
+p1 <- ggplot(plot_df, aes(x = ccc_qwk, y = qwk)) +
+  geom_abline(slope = 1, intercept = 0, linetype = 2) +
+  geom_point(alpha = 0.35, size = 1.5) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1), expand = FALSE) +
+  labs(
+    x = expression(kappa[ccc]),
+    y = expression(kappa[true])
+  ) +
+  theme_bw(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank()
+  )
+
+p2 <- ggplot(plot_df, aes(x = sd_r, y = qwk)) +
+  geom_point(alpha = 0.35, size = 1.5) +
+  coord_cartesian(ylim = c(0, 1), expand = FALSE) +
+  labs(
+    x = expression(sigma[noise]),
+    y = expression(kappa[true])
+  ) +
+  theme_bw(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank()
+  )
+
+p3 <- ggplot(plot_df, aes(x = sd_r, y = error)) +
+  geom_point(alpha = 0.35, size = 1.5) +
+  coord_cartesian(ylim = c(0, 0.000002), expand = FALSE) +
+  labs(
+    x = expression(sigma[noise]),
+    y = expression(abs(e))
+  ) +
+  theme_bw(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank()
+  )
+
+p <- p1 + p2 + p3 + plot_layout(ncol = 3)
+print(p)
+
+ggsave("results/simulation_oracle_3panels.pdf", p, width = 9, height = 3)
+
+ccc_diff_summary <- c()
+res_iter <- run_ccc_simulatin(n_sample=1000, range_vals=0:9)
+ccc_diff_summary <- rbind(ccc_diff_summary, c(1000, 10, mean(res_iter$e), sd(res_iter$e), max(res_iter$e)))
+
+res_iter <- run_ccc_simulatin(n_sample=500, range_vals=0:9)
+ccc_diff_summary <- rbind(ccc_diff_summary, c(500, 10, mean(res_iter$e), sd(res_iter$e), max(res_iter$e)))
+
+res_iter <- run_ccc_simulatin(n_sample=100, range_vals=0:9)
+ccc_diff_summary <- rbind(ccc_diff_summary, c(100, 10, mean(res_iter$e), sd(res_iter$e), max(res_iter$e)))
+
+res_iter <- run_ccc_simulatin(n_sample=1000, range_vals=0:4)
+ccc_diff_summary <- rbind(ccc_diff_summary, c(1000, 5, mean(res_iter$e), sd(res_iter$e), max(res_iter$e)))
+
+res_iter <- run_ccc_simulatin(n_sample=1000, range_vals=0:19)
+ccc_diff_summary <- rbind(ccc_diff_summary, c(1000, 20, mean(res_iter$e), sd(res_iter$e), max(res_iter$e)))
+
+write.csv(cbind(ccc_diff_summary[,1:2], formatC(ccc_diff_summary[,3:5], format = "e", digits = 2)), "results/ccc_approx.csv")
+```
+
+# Simulation under ASAP dataset condition
+```{r}
+data <- read.delim("dataset/asap/training_set_rel3.tsv", header = TRUE, sep = "\t", quote = "", stringsAsFactors = FALSE)
+levels_rater <- list("1" = 1:6, "2" = 1:6, "3" = 0:3, "4" = 0:3, "5" = 0:4, "6" = 0:4, "7" = 0:15, "8" = 0:30)
+
+n_iter   <- 100
+
+all_res <- list()
+for (i in 1:n_iter) {
+  if (i %% 10 == 0) message("Iteration: ", i)
+
+  res_iter <- NULL
+  for (s in sort(unique(data$essay_set))) {
+    df_org <- subset(data, essay_set == s, select = c(rater1_domain1, rater2_domain1))
+
+    a <- ifelse(s %in% c(1, 7, 8), 2, 1)
+
+    Y_eval <- if (a == 2) {
+      df_org$rater1_domain1 + df_org$rater2_domain1
+    } else {
+      round((df_org$rater1_domain1 + df_org$rater2_domain1) / 2)
+    }
+    Y_mean <- Y_eval / a
+    
+    rho_Y <- irr::icc(df_org, model = "oneway", type = "agreement", unit = "average")$value
+    range_vals <- levels_rater[[as.character(s)]]
+    eval_range_vals <- seq(a * min(range_vals), a * max(range_vals), by = 1)
+    
+    n_sample <- length(Y_mean)
+    
+    prob_dist <- prop.table(table(Y_mean))
+    possible_scores <- as.numeric(names(prob_dist))
+    Sc_T <- as.numeric(sample(x = possible_scores, size = n_sample, replace = TRUE, prob = prob_dist))
+    Sc_T <- mean(Sc_T) + (sqrt(rho_Y) * (Sc_T - mean(Sc_T)))
+    
+    var_T <- var(Sc_T)
+    rhoY_safe <- max(rho_Y, 1e-6)
+    sd_r  <- sqrt(2 * var_T * (1 - rhoY_safe) / rhoY_safe)
+    
+    Sc1 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    Sc2 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    
+    df <- data.frame(
+      score1 = round(pmin(pmax(Sc1, min(range_vals)), max(range_vals))),
+      score2 = round(pmin(pmax(Sc2, min(range_vals)), max(range_vals)))
+    )
+    
+    QWK_org <- qwk_quadratic_fixed(df$score1, df$score2, range_vals)
+    icc_val <- irr::icc(df, model = "oneway", type = "agreement", unit = "average")$value
+    rho_1 <- clip01(irr::icc(df, model = "oneway", type = "agreement", unit = "single")$value)
+    icc_val_humanceil <-  (2 * rho_1 * icc_val)/(rho_1 + icc_val)
+    r_max <- sqrt(clip01(icc_val))
+    r_max_human <- icc_val_humanceil
+    
+    True_Eval <- round(pmin(pmax(a * Sc_T, min(eval_range_vals)), max(eval_range_vals)))
+
+    Rater_Eval <- if (a == 2) {
+      df$score1 + df$score2
+    } else {
+      round((df$score1 + df$score2) / 2)
+    }
+    Rater_Eval <- round(pmin(pmax(Rater_Eval, min(eval_range_vals)), max(eval_range_vals)))
+
+    true_qwk <- qwk_quadratic_fixed(True_Eval, Rater_Eval, eval_range_vals)
+    true_cor <- cor(True_Eval, Rater_Eval)
+    
+    aes_mu <- mean(True_Eval)
+    aes_sd <- sd(True_Eval)
+    obj_mu <- mean(Rater_Eval)
+    obj_sd <- sd(Rater_Eval)
+    ccc_qwk <- true_cor * ((2 * aes_sd * obj_sd) / (aes_sd^2 + obj_sd^2 + (aes_mu - obj_mu)^2))
+    
+    row_df <- data.frame(
+      iter = i,
+      essay_set = s,
+      sigma = sd_r,
+      true_cor = true_cor,
+      true_qwk = true_qwk,
+      r_max = r_max,
+      kappa_reg = 2 * r_max^2 / (1 + r_max^2),
+      qwk_max_human = r_max_human,
+      QWK_org = QWK_org,
+      e = abs(ccc_qwk - true_qwk)
+    )
+    res_iter <- rbind(res_iter, row_df)
+  }
+
+  all_res[[i]] <- res_iter
+}
+
+final_df <- do.call(rbind, all_res)
+
+summary_table <- final_df %>%
+  group_by(essay_set) %>%
+  summarise(
+    across(
+      .cols = c(sigma, true_qwk, r_max, kappa_reg, qwk_max_human, QWK_org, e),
+      .fns = list(
+        mean = ~mean(., na.rm = TRUE),
+        sd   = ~sd(., na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  )
+
+write.csv(summary_table, "results/asap_simulation.csv")
+print(summary_table)
+```
+
+# Simulation under ELLIPSE dataset condition
+```{r}
+data <- read.csv("dataset/ellipse/preprocessed_by_uto/ellipse_raw_matched_to_final_test.csv",  header = TRUE, stringsAsFactors = FALSE)
+traits <- c("Cohesion", "Syntax", "Vocabulary", "Phraseology", "Grammar", "Conventions")
+
+n_iter   <- 100
+range_vals <- 1:5
+
+for (i in 1:n_iter) {
+  if (i %% 10 == 0) message("Iteration: ", i)
+
+  res_iter <- NULL
+  for (s in traits) {
+    df_org <-  subset(data, select = c(paste0(s, "_1"), paste0(s, "_2")))
+   
+    Y <- round((df_org[,1] + df_org[,2])/2)
+    rho_Y <- irr::icc(df_org, model = "oneway", type = "agreement", unit = "average")$value
+    var_Y <- var(Y)
+
+    n_sample <- length(Y)
+      
+    factor_data <- factor(Y, levels = 1:5)
+    prob_dist <- prop.table(table(factor_data))
+    possible_scores <- names(prob_dist)
+    Sc_T <- as.numeric(sample(x = possible_scores, size = n_sample, replace = TRUE, prob = prob_dist))
+  
+    var_T <- var(Sc_T)
+    rhoY_safe <- max(rho_Y, 1e-6)
+    sd_r  <- sqrt(2 * var_T * (1 - rhoY_safe) / rhoY_safe)
+
+    Sc1 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    Sc2 <- Sc_T + rnorm(n_sample, 0, sd_r)
+    
+    df <- data.frame(
+      score1 = round(pmin(pmax(Sc1, min(range_vals)), max(range_vals))),
+      score2 = round(pmin(pmax(Sc2, min(range_vals)), max(range_vals)))
+    )
+    
+    QWK_org <- qwk_quadratic_fixed(df$score1, df$score2, range_vals)
+    icc_val <- irr::icc(df, model = "oneway", type = "agreement", unit = "average")$value
+    rho_1 <- clip01(irr::icc(df, model = "oneway", type = "agreement", unit = "single")$value)
+    icc_val_humanceil <-  (2 * rho_1 * icc_val)/(rho_1 + icc_val)
+    r_max <- sqrt(clip01(icc_val))
+    r_max_human <- icc_val_humanceil
+
+    True_Average <- round(Sc_T)
+    Rater_Average <- round((df$score1 + df$score2) / 2)
+    true_qwk <- qwk_quadratic_fixed(True_Average, Rater_Average, range_vals)
+    true_cor <- cor(True_Average, Rater_Average)
+    
+    aes_mu <- mean(True_Average)
+    aes_sd <- sd(True_Average)
+    obj_mu <- mean(Rater_Average)
+    obj_sd <- sd(Rater_Average)
+    ccc_qwk <- true_cor*((2*aes_sd*obj_sd)/(aes_sd^2+obj_sd^2+(aes_mu-obj_mu)^2))
+    
+    row_df <- data.frame(
+      iter = i,
+      trait = s,
+      sigma = sd_r,
+      true_cor = true_cor,
+      true_qwk = true_qwk,
+      r_max = r_max,
+      kappa_reg = 2*r_max^2/(1+r_max^2),
+      qwk_max_human = r_max_human,
+      QWK_org = QWK_org,
+      e = abs(ccc_qwk-true_qwk)
+    )
+
+    res_iter <- rbind(res_iter, row_df)
+  }
+
+  all_res[[i]] <- res_iter
+}
+
+final_df <- do.call(rbind, all_res)
+
+summary_table <- final_df %>%
+  group_by(trait) %>%
+  summarise(
+    across(
+      .cols = c(sigma, true_qwk, r_max, kappa_reg, qwk_max_human, QWK_org, e),
+      .fns = list(
+        mean = ~mean(., na.rm = TRUE),
+        sd   = ~sd(., na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  )
+
+write.csv(summary_table, "results/ellipse_simulation.csv")
+print(summary_table)
+```
+

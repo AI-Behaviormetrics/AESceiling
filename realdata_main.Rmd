@@ -1,0 +1,106 @@
+---
+title: "Real data experiments: MAIN"
+output: html_notebook
+---
+
+```{r}
+library(psych)
+library(irr)
+source("common.R")
+
+get_resulst <- function(df, s, levels_rater){
+  r1 <- round(df[,1])
+  r2 <- round(df[,2])
+  print(psych::ICC(df)$results)
+  QWK_org <- qwk_quadratic_fixed(r1, r2, levels_rater)
+  
+  icc_value <- function(x, model, type, unit, conf.level = 0.95) {
+    out <- tryCatch(
+      irr::icc(as.matrix(x), model = model, type = type, unit = unit, conf.level = conf.level),
+      error = function(e) NULL
+    )
+    if (is.null(out)) return(NA_real_)
+    out$value
+  }
+  
+  rhoY <- icc_value(df, model = "oneway", type = "agreement", unit = "average")  # = \hat{rho}_Y
+  rhoY_c <- clip01(rhoY)
+  rho1 <- icc_value(df, model = "oneway", type = "agreement", unit = "single")   # = \hat{rho}_1
+  rho1_c <- clip01(rho1)
+  
+  r_max <- sqrt(rhoY_c) 
+  r_max_human  <- (2 * rho1_c * rhoY_c)/(rho1_c + rhoY_c)
+  
+  R <- 100
+  n <- nrow(df)
+  
+  boot_qwk_org <- numeric(R)
+  boot_r_max   <- numeric(R)
+  boot_r_max_human   <- numeric(R)
+  
+  set.seed(1234) 
+  
+  for(i in 1:R){
+    idx <- sample(1:n, n, replace = TRUE)
+    d_sub <- df[idx, ]
+    boot_qwk_org[i] <- qwk_quadratic_fixed(round(d_sub[,1]), round(d_sub[,2]), levels_rater)
+    
+    boot_r_max[i] <- icc_value(d_sub, model = "oneway", type = "agreement", unit = "average")  # = \hat{rho}_Y
+    boot_r_max[i] <- clip01(boot_r_max[i])
+    boot_r_max_human[i] <- icc_value(d_sub, model = "oneway", type = "agreement", unit = "single")   # = \hat{rho}_1
+    boot_r_max_human[i] <- clip01(boot_r_max_human[i])
+    boot_r_max_human[i] <- (2*boot_r_max[i]*boot_r_max_human[i])/(boot_r_max[i]+boot_r_max_human[i])
+    boot_r_max[i] <- sqrt(boot_r_max[i])
+  }
+  
+  ci_qwk <- quantile(boot_qwk_org, probs = c(0.025, 0.975), na.rm = TRUE)
+  ci_max <- quantile(boot_r_max,   probs = c(0.025, 0.975), na.rm = TRUE)
+  ci_max_human <- quantile(boot_r_max_human,   probs = c(0.025, 0.975), na.rm = TRUE)
+  
+  return_df <- data.frame(
+    essay_set = s,
+    QWK_org     = QWK_org,
+    QWK_org_L   = ci_qwk[1],
+    QWK_org_U   = ci_qwk[2],
+    r_max       = r_max,
+    r_max_L     = ci_max[1],
+    r_max_U     = ci_max[2],
+    r_max_human       = r_max_human,
+    r_max_human_L     = ci_max_human[1],
+    r_max_human_U     = ci_max_human[2]
+  )
+  rownames(return_df) <- NULL
+  return(return_df)
+}
+```
+
+# ASAP
+```{r}
+data <- read.delim("dataset/asap/training_set_rel3.tsv", header = TRUE, sep = "\t", quote = "", stringsAsFactors = FALSE)
+levels_rater <- list("1" = 1:6, "2" = 1:6, "3" = 0:3, "4" = 0:3, "5" = 0:4, "6" = 0:4, "7" = 0:15, "8" = 0:30)
+
+results_list <- list()
+for (s in sort(unique(data$essay_set))) {
+  df <- subset(data, essay_set == s, select = c(rater1_domain1, rater2_domain1))
+  results_list[[as.character(s)]] <- get_resulst(df, s, levels_rater[paste0(s)][[1]])
+}
+
+results_all <- do.call(rbind, results_list)
+rownames(results_all) <- NULL
+print(results_all)
+```
+
+# ELLIPSE
+```{r}
+data <- read.csv("dataset/ellipse/preprocessed_by_uto/ellipse_raw_matched_to_final_test.csv",  header = TRUE, stringsAsFactors = FALSE)
+
+results_list <- list()
+for (s in c("Cohesion", "Syntax", "Vocabulary", "Phraseology", "Grammar", "Conventions")) {
+  df <- subset(data, select = c(paste0(s, "_1"), paste0(s, "_2")))
+  results_list[[as.character(s)]] <- get_resulst(df, s, 1:5)
+}
+
+results_all <- do.call(rbind, results_list)
+rownames(results_all) <- NULL
+print(results_all)
+```
